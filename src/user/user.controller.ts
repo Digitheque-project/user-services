@@ -15,6 +15,21 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { estAdministrateur, type JetonAgent } from './jeton-agent';
 
+/**
+ * L'empreinte du mot de passe ne sort jamais vers les navigateurs : seule la
+ * connexion (auth-service, jeton interne role SERVICE) la lit, par e-mail.
+ * Le changement de mot de passe la relit directement en base.
+ */
+function sansMotDePasse<T>(valeur: T): T {
+  if (!valeur || typeof valeur !== 'object') return valeur;
+  const { password: _ignore, ...reste } = valeur as Record<string, unknown>;
+  return reste as T;
+}
+
+function appelInterne(req: { user?: { role?: string }; headers?: Record<string, unknown> }): boolean {
+  return req.user?.role === 'SERVICE' || (!req.user && !!req.headers?.['x-api-key']);
+}
+
 @ApiBearerAuth('access-token')
 @ApiTags('Users')
 @Controller('users')
@@ -26,8 +41,8 @@ export class UserController {
     summary: 'Créer un utilisateur',
   })
   @ApiBody({ type: CreateUserDto })
-  create(@Body() dto: CreateUserDto) {
-    return this.userService.create(dto);
+  async create(@Body() dto: CreateUserDto) {
+    return sansMotDePasse(await this.userService.create(dto));
   }
 
   @Get()
@@ -57,8 +72,12 @@ export class UserController {
   @ApiOperation({
     summary: 'Trouver un utilisateur par email',
   })
-  findByEmail(@Param('email') email: string) {
-    return this.userService.findByEmail(email);
+  async findByEmail(
+    @Param('email') email: string,
+    @Req() req: { user?: { role?: string }; headers?: Record<string, unknown> },
+  ) {
+    const user = await this.userService.findByEmail(email);
+    return appelInterne(req) ? user : sansMotDePasse(user);
   }
 
   @Get('chu/:chuId')
@@ -73,8 +92,8 @@ export class UserController {
   @ApiOperation({
     summary: 'Afficher un utilisateur',
   })
-  findOne(@Param('id') id: string) {
-    return this.userService.findOne(id);
+  async findOne(@Param('id') id: string) {
+    return sansMotDePasse(await this.userService.findOne(id));
   }
 
   @Patch(':id')
@@ -88,8 +107,8 @@ export class UserController {
     status: 200,
     description: 'Utilisateur mis à jour avec succès',
   })
-  update(@Param('id') id: string, @Body() dto: UpdateUserDto) {
-    return this.userService.update(id, dto);
+  async update(@Param('id') id: string, @Body() dto: UpdateUserDto) {
+    return sansMotDePasse(await this.userService.update(id, dto));
   }
 
   @Patch(':id/password')
@@ -103,13 +122,13 @@ export class UserController {
     status: 200,
     description: 'Mot de passe mis à jour',
   })
-  changePassword(@Param('id') id: string, @Body() dto: ChangePasswordDto, @Req() req: { user?: JetonAgent }) {
+  async changePassword(@Param('id') id: string, @Body() dto: ChangePasswordDto, @Req() req: { user?: JetonAgent }) {
     // Réinitialisation sans l'ancien mot de passe : administrateurs (ou clé
     // interne) uniquement. Un agent change le sien par PATCH /users/moi/mot-de-passe.
     if (req.user && !estAdministrateur(req.user)) {
       throw new ForbiddenException('Réservé aux administrateurs : utilisez « Modifier mon mot de passe »');
     }
-    return this.userService.changePassword(id, dto);
+    return sansMotDePasse(await this.userService.changePassword(id, dto));
   }
 
   @Delete(':id')
